@@ -27,6 +27,25 @@ export default function App() {
   const [isGenerating, setIsGenerating] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const formatDate = (val: any): string => {
+    if (val === undefined || val === null) return '';
+    if (val instanceof Date) {
+      // Excel dates can sometimes have timezone shifts, so we extract components directly
+      const day = String(val.getUTCDate()).padStart(2, '0');
+      const month = String(val.getUTCMonth() + 1).padStart(2, '0');
+      const year = val.getUTCFullYear();
+      
+      // If the date is very close to midnight, it might be an Excel date
+      // Excel dates are often imported as UTC. Let's check if it's a valid date object.
+      if (!isNaN(val.getTime())) {
+        return `${day}/${month}/${year}`;
+      }
+    }
+    // If it's a number but not a Date object (serial date), and we didn't use cellDates: true
+    // But we will use cellDates: true, so this is a fallback.
+    return String(val).trim();
+  };
+
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -35,7 +54,8 @@ export default function App() {
     const reader = new FileReader();
     reader.onload = (evt) => {
       const bstr = evt.target?.result;
-      const wb = XLSX.read(bstr, { type: 'binary' });
+      // Added cellDates: true to handle Excel dates correctly
+      const wb = XLSX.read(bstr, { type: 'binary', cellDates: true });
       const wsname = wb.SheetNames[0];
       const ws = wb.Sheets[wsname];
       const data = XLSX.utils.sheet_to_json(ws, { header: 1 }) as any[][];
@@ -63,11 +83,11 @@ export default function App() {
 
         return {
           numero: numeroRaw,
-          dataAssinatura: String(row[1] || ''),
+          dataAssinatura: formatDate(row[1]),
           empresa: String(row[2] || ''),
           objeto: String(row[3] || ''),
           fundamento: String(row[4] || ''),
-          vigencia: String(row[5] || ''),
+          vigencia: formatDate(row[5]),
           valor: String(row[6] || ''),
           processo: String(row[7] || ''),
           anulado: false
