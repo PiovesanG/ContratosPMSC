@@ -1,0 +1,5 @@
+{
+  "name": "Gestor de Contratos Públicos",
+  "description": "Sistema para importação de planilhas de contratos e geração de HTML para publicação institucional.",
+  "requestFramePermissions": []
+}
