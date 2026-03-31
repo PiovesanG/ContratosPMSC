@@ -5,7 +5,7 @@
 
 import { useState, useRef, ChangeEvent } from 'react';
 import * as XLSX from 'xlsx';
-import { FileSpreadsheet, FileCode, Download, Trash2, AlertCircle, CheckCircle2, Info } from 'lucide-react';
+import { FileSpreadsheet, FileCode, Download, Trash2, AlertCircle, CheckCircle2, Info, RefreshCw, Image } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
 interface Contract {
@@ -25,25 +25,101 @@ export default function App() {
   const [exercicio, setExercicio] = useState<string>(new Date().getFullYear().toString());
   const [fileName, setFileName] = useState<string>('');
   const [isGenerating, setIsGenerating] = useState(false);
+  const [logo, setLogo] = useState<string | null>(null);
+  
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const logoInputRef = useRef<HTMLInputElement>(null);
 
-  const formatDate = (val: any): string => {
-    if (val === undefined || val === null) return '';
-    if (val instanceof Date) {
-      // Excel dates can sometimes have timezone shifts, so we extract components directly
-      const day = String(val.getUTCDate()).padStart(2, '0');
-      const month = String(val.getUTCMonth() + 1).padStart(2, '0');
-      const year = val.getUTCFullYear();
+  const normalizeDate = (val: string, invert: boolean = false): string => {
+    const trimmed = val.trim();
+    if (!trimmed) return '';
+    
+    // Regex flexível para capturar D/M/YY, D/M/YYYY, D-M-YYYY, D.M.YYYY, etc.
+    const dateRegex = /^(\d{1,2})\s*[\/\-\.]\s*(\d{1,2})\s*[\/\-\.]\s*(\d{2,4})$/;
+    const match = trimmed.match(dateRegex);
+    
+    if (match) {
+      let d = match[1];
+      let m = match[2];
       
-      // If the date is very close to midnight, it might be an Excel date
-      // Excel dates are often imported as UTC. Let's check if it's a valid date object.
-      if (!isNaN(val.getTime())) {
-        return `${day}/${month}/${year}`;
+      // Se invert for true, assume que a entrada está em MM/DD/YYYY
+      if (invert) {
+        d = match[2];
+        m = match[1];
       }
+
+      const day = d.padStart(2, '0');
+      const month = m.padStart(2, '0');
+      let year = match[3];
+      
+      if (year.length === 2) {
+        year = `20${year}`;
+      }
+      
+      return `${day}/${month}/${year}`;
     }
-    // If it's a number but not a Date object (serial date), and we didn't use cellDates: true
-    // But we will use cellDates: true, so this is a fallback.
-    return String(val).trim();
+    
+    return trimmed;
+  };
+
+  const formatBrazilianCurrency = (val: string): string => {
+    const trimmed = val.trim();
+    if (!trimmed) return '';
+    
+    // Se contém "/" ou palavras como "mês", "dia", etc (qualquer letra além de R$), 
+    // mantém exatamente como está na célula
+    const textOnly = trimmed.replace(/R\$/g, '').replace(/[\d\s.,]/g, '');
+    if (textOnly.length > 0 || trimmed.includes('/')) {
+      return trimmed;
+    }
+
+    // Limpeza para extrair o número, removendo R$ e espaços
+    let clean = trimmed.replace(/R\$/g, '').replace(/\s/g, '');
+    
+    // Identifica se o formato é US (1,250.50) ou BR (1.250,50)
+    // Se houver vírgula e ponto, verificamos qual vem por último
+    const lastComma = clean.lastIndexOf(',');
+    const lastDot = clean.lastIndexOf('.');
+    
+    let numericVal: number;
+    
+    if (lastComma !== -1 && lastDot !== -1) {
+      if (lastComma > lastDot) {
+        // Formato BR: 1.250,50 -> remove pontos, troca vírgula por ponto
+        numericVal = parseFloat(clean.replace(/\./g, '').replace(',', '.'));
+      } else {
+        // Formato US: 1,250.50 -> remove vírgulas
+        numericVal = parseFloat(clean.replace(/,/g, ''));
+      }
+    } else if (lastComma !== -1) {
+      // Apenas vírgula: 1250,50 (BR)
+      numericVal = parseFloat(clean.replace(',', '.'));
+    } else if (lastDot !== -1) {
+      // Apenas ponto: Pode ser 1.250 (BR milhar) ou 1250.50 (US decimal)
+      const parts = clean.split('.');
+      // Se a última parte tem 3 dígitos, tratamos como milhar (comum em Excel BR)
+      if (parts[parts.length - 1].length === 3 && parts.length > 1) {
+        numericVal = parseFloat(clean.replace(/\./g, ''));
+      } else {
+        numericVal = parseFloat(clean);
+      }
+    } else {
+      numericVal = parseFloat(clean);
+    }
+
+    if (!isNaN(numericVal)) {
+      // Formatação manual para garantir o padrão brasileiro (Ponto para milhar, Vírgula para decimal)
+      // Usamos toFixed(2) para evitar erros de precisão de ponto flutuante (ex: 0.79999998 -> 0.80)
+      // e atender à solicitação de no máximo duas casas após a vírgula.
+      let [intPart, decPart] = numericVal.toFixed(2).split('.');
+      
+      // Adiciona separador de milhar (ponto)
+      intPart = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+      
+      return `R$ ${intPart},${decPart}`;
+    }
+    
+    return trimmed;
   };
 
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
@@ -53,15 +129,26 @@ export default function App() {
     setFileName(file.name);
     const reader = new FileReader();
     reader.onload = (evt) => {
-      const bstr = evt.target?.result;
-      // Added cellDates: true to handle Excel dates correctly
-      const wb = XLSX.read(bstr, { type: 'binary', cellDates: true });
+      const arrayBuffer = evt.target?.result as ArrayBuffer;
+      const data = new Uint8Array(arrayBuffer);
+      
+      const wb = XLSX.read(data, { 
+        type: 'array',
+        cellNF: true,
+        cellText: true,
+        cellDates: false 
+      });
+      
       const wsname = wb.SheetNames[0];
       const ws = wb.Sheets[wsname];
-      const data = XLSX.utils.sheet_to_json(ws, { header: 1 }) as any[][];
+      
+      const jsonData = XLSX.utils.sheet_to_json(ws, { 
+        header: 1, 
+        raw: false,
+        defval: ''
+      }) as any[][];
 
-      // Remove header row if it exists
-      const rows = data.slice(1);
+      const rows = jsonData.slice(1);
       
       const parsedContracts: Contract[] = rows.map((row) => {
         const numeroRaw = String(row[0] || '').trim();
@@ -83,20 +170,69 @@ export default function App() {
 
         return {
           numero: numeroRaw,
-          dataAssinatura: formatDate(row[1]),
-          empresa: String(row[2] || ''),
-          objeto: String(row[3] || ''),
-          fundamento: String(row[4] || ''),
-          vigencia: formatDate(row[5]),
-          valor: String(row[6] || ''),
-          processo: String(row[7] || ''),
+          dataAssinatura: normalizeDate(String(row[1] || ''), true),
+          empresa: String(row[2] || '').trim(),
+          objeto: String(row[3] || '').trim(),
+          fundamento: String(row[4] || '').trim(),
+          vigencia: normalizeDate(String(row[5] || ''), true),
+          valor: formatBrazilianCurrency(String(row[6] || '')),
+          processo: String(row[7] || '').trim(),
           anulado: false
         };
       }).filter(c => c.numero !== '');
 
       setContracts(parsedContracts);
     };
-    reader.readAsBinaryString(file);
+    reader.readAsArrayBuffer(file);
+  };
+
+  const updateContract = (index: number, field: keyof Contract, value: any) => {
+    const updated = [...contracts];
+    let finalValue = value;
+    
+    // Se for um campo de data, tenta normalizar
+    if (field === 'dataAssinatura' || field === 'vigencia') {
+      finalValue = normalizeDate(String(value));
+    }
+    
+    // Se for o campo de valor, tenta formatar
+    if (field === 'valor') {
+      finalValue = formatBrazilianCurrency(String(value));
+    }
+    
+    updated[index] = { ...updated[index], [field]: finalValue };
+    setContracts(updated);
+  };
+
+  const invertAllDates = () => {
+    const updated = contracts.map(c => {
+      const invert = (dateStr: string) => {
+        const parts = dateStr.split('/');
+        if (parts.length === 3) {
+          // Inverte o primeiro (dia/mês) com o segundo (mês/dia)
+          return `${parts[1]}/${parts[0]}/${parts[2]}`;
+        }
+        return dateStr;
+      };
+
+      return {
+        ...c,
+        dataAssinatura: c.anulado ? c.dataAssinatura : invert(c.dataAssinatura),
+        vigencia: invert(c.vigencia)
+      };
+    });
+    setContracts(updated);
+  };
+
+  const handleLogoUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      setLogo(event.target?.result as string);
+    };
+    reader.readAsDataURL(file);
   };
 
   const generateHTML = () => {
@@ -109,8 +245,8 @@ export default function App() {
       if (c.anulado) {
         return `
           <tr>
-            <td style="border: 1px solid #ddd; padding: 8px; text-align: center;">${c.numero}</td>
-            <td colspan="7" style="border: 1px solid #ddd; padding: 8px; text-align: center; color: red; font-weight: bold;">ANULADO</td>
+            <td class="text-center">${c.numero}</td>
+            <td colspan="7" class="anulado">ANULADO</td>
           </tr>
         `;
       }
@@ -121,40 +257,71 @@ export default function App() {
 
       return `
         <tr>
-          <td style="border: 1px solid #ddd; padding: 8px; text-align: center;">
-            <a href="${pdfName}" target="_blank" style="color: #2563eb; text-decoration: none; font-weight: 500;">${c.numero}</a>
+          <td class="text-center">
+            <a href="${pdfName}" target="_blank">${c.numero}</a>
           </td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${c.dataAssinatura}</td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${c.empresa}</td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${c.objeto}</td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${c.fundamento}</td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${c.vigencia}</td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${c.valor}</td>
-          <td style="border: 1px solid #ddd; padding: 8px;">${c.processo}</td>
+          <td>${c.dataAssinatura}</td>
+          <td>${c.empresa}</td>
+          <td>${c.objeto}</td>
+          <td>${c.fundamento}</td>
+          <td>${c.vigencia}</td>
+          <td>${c.valor}</td>
+          <td>${c.processo}</td>
         </tr>
       `;
     }).join('');
 
     const fullHTML = `
 <!DOCTYPE html>
-<html lang="pt-br">
+<html lang="pt-BR">
 <head>
     <meta charset="UTF-8">
+    <meta http-equiv="content-language" content="pt-br">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Contratos - Exercício ${exercicio}</title>
     <style>
-        body { font-family: Arial, sans-serif; margin: 40px; color: #333; }
-        h1 { text-align: center; margin-bottom: 5px; text-transform: uppercase; }
-        .subtitle { text-align: center; font-size: 0.85em; font-style: italic; margin-bottom: 30px; color: #666; }
+        body { font-family: Arial, sans-serif; margin: 40px; color: #333; line-height: 1.5; }
+        .header-container { 
+            position: relative; 
+            display: flex; 
+            align-items: center; 
+            justify-content: center; 
+            margin-bottom: 30px; 
+            min-height: 80px;
+        }
+        .logo { 
+            position: absolute; 
+            left: 0; 
+            max-height: 80px; 
+            max-width: 150px; 
+            object-fit: contain; 
+        }
+        .title-group { text-align: center; }
+        @media (max-width: 768px) {
+            .header-container { flex-direction: column; position: static; }
+            .logo { position: static; margin-bottom: 15px; }
+        }
+        h1 { margin: 0; text-transform: uppercase; color: #000; font-size: 1.5em; }
+        .subtitle { margin: 5px 0 0 0; font-size: 0.85em; font-style: italic; color: #666; }
         table { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 0.9em; }
-        th { background-color: #f4f4f4; border: 1px solid #ddd; padding: 12px 8px; text-align: left; }
+        th { background-color: #f4f4f4; border: 1px solid #ddd; padding: 12px 8px; text-align: left; font-weight: bold; }
+        td { border: 1px solid #ddd; padding: 8px; }
         tr:nth-child(even) { background-color: #fafafa; }
         tr:hover { background-color: #f1f1f1; }
+        .text-center { text-align: center; }
+        .anulado { color: red; font-weight: bold; text-align: center; }
+        a { color: #2563eb; text-decoration: none; font-weight: 500; }
+        a:hover { text-decoration: underline; }
     </style>
 </head>
 <body>
-    <h1>CONTRATOS DA PREFEITURA MUNICIPAL EXERCÍCIO ${exercicio}</h1>
-    <p class="subtitle">* Excluídos contratos celebrados pela Administração Indireta</p>
+    <div class="header-container">
+        ${logo ? `<img src="${logo}" alt="Logo" class="logo">` : ''}
+        <div class="title-group">
+            <h1>CONTRATOS DA PREFEITURA MUNICIPAL EXERCÍCIO ${exercicio}</h1>
+            <p class="subtitle">* Excluídos contratos celebrados pela Administração Indireta</p>
+        </div>
+    </div>
     
     <table>
         <thead>
@@ -177,7 +344,7 @@ export default function App() {
 </html>
     `.trim();
 
-    const blob = new Blob([fullHTML], { type: 'text/html' });
+    const blob = new Blob([fullHTML], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -193,7 +360,9 @@ export default function App() {
   const clearData = () => {
     setContracts([]);
     setFileName('');
+    setLogo(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
+    if (logoInputRef.current) logoInputRef.current.value = '';
   };
 
   return (
@@ -253,6 +422,44 @@ export default function App() {
                     placeholder="Ex: 2025"
                     className="w-full px-4 py-2.5 bg-neutral-50 border border-neutral-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
                   />
+                </div>
+
+                {/* Logo Upload */}
+                <div>
+                  <label className="block text-sm font-medium text-neutral-700 mb-1.5">
+                    Logomarca (Opcional)
+                  </label>
+                  <input
+                    type="file"
+                    ref={logoInputRef}
+                    onChange={handleLogoUpload}
+                    accept="image/*"
+                    className="hidden"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => logoInputRef.current?.click()}
+                      className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border-2 border-dashed transition-all ${
+                        logo 
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700' 
+                          : 'border-neutral-200 hover:border-blue-400 hover:bg-neutral-50 text-neutral-600'
+                      }`}
+                    >
+                      <Image size={18} />
+                      <span className="truncate text-sm">
+                        {logo ? 'Logo Alterar' : 'Importar Logo'}
+                      </span>
+                    </button>
+                    {logo && (
+                      <button
+                        onClick={() => setLogo(null)}
+                        className="p-2.5 text-red-500 hover:bg-red-50 rounded-xl border border-red-100 transition-all"
+                        title="Remover Logo"
+                      >
+                        <Trash2 size={18} />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* File Upload */}
@@ -338,61 +545,124 @@ export default function App() {
           >
             <div className="bg-white rounded-3xl border border-neutral-200 shadow-sm overflow-hidden flex flex-col h-[600px]">
               <div className="p-6 border-bottom border-neutral-100 flex items-center justify-between bg-white sticky top-0 z-10">
-                <h2 className="text-lg font-semibold flex items-center gap-2">
-                  <CheckCircle2 size={20} className="text-emerald-500" />
-                  Visualização dos Dados
-                </h2>
-                <span className="text-xs font-medium px-2.5 py-1 bg-neutral-100 text-neutral-600 rounded-full">
-                  {contracts.length} Contratos
-                </span>
+                <div className="flex items-center gap-3">
+                  <h2 className="text-lg font-semibold flex items-center gap-2">
+                    <CheckCircle2 size={20} className="text-emerald-500" />
+                    Visualização dos Dados
+                  </h2>
+                  <span className="text-xs font-medium px-2.5 py-1 bg-neutral-100 text-neutral-600 rounded-full">
+                    {contracts.length} Contratos
+                  </span>
+                </div>
+                
+                {contracts.length > 0 && (
+                  <button
+                    onClick={invertAllDates}
+                    className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium text-blue-600 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors border border-blue-200"
+                    title="Inverter Dia e Mês de todas as datas"
+                  >
+                    <RefreshCw size={14} />
+                    Inverter Dia/Mês
+                  </button>
+                )}
               </div>
 
               <div className="flex-1 overflow-auto">
                 {contracts.length > 0 ? (
-                  <table className="w-full text-sm text-left">
-                    <thead className="bg-neutral-50 text-neutral-500 font-medium uppercase text-[10px] tracking-wider sticky top-0">
-                      <tr>
-                        <th className="px-6 py-3">Nº</th>
-                        <th className="px-6 py-3">Empresa</th>
-                        <th className="px-6 py-3">Objeto</th>
-                        <th className="px-6 py-3">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-neutral-100">
-                      <AnimatePresence>
-                        {contracts.map((c, idx) => (
-                          <motion.tr
-                            key={`${c.numero}-${idx}`}
-                            initial={{ opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            exit={{ opacity: 0 }}
-                            className="hover:bg-neutral-50 transition-colors"
-                          >
-                            <td className="px-6 py-4 font-medium text-blue-600">
-                              {c.numero}
-                            </td>
-                            <td className="px-6 py-4 text-neutral-600 truncate max-w-[150px]">
-                              {c.anulado ? '-' : c.empresa}
-                            </td>
-                            <td className="px-6 py-4 text-neutral-600 truncate max-w-[200px]">
-                              {c.anulado ? '-' : c.objeto}
-                            </td>
-                            <td className="px-6 py-4">
-                              {c.anulado ? (
-                                <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-700">
-                                  Anulado
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-emerald-100 text-emerald-700">
-                                  Ativo
-                                </span>
-                              )}
-                            </td>
-                          </motion.tr>
-                        ))}
-                      </AnimatePresence>
-                    </tbody>
-                  </table>
+                  <div className="min-w-[1200px]">
+                    <table className="w-full text-sm text-left border-collapse">
+                      <thead className="bg-neutral-50 text-neutral-500 font-medium uppercase text-[10px] tracking-wider sticky top-0 z-20">
+                        <tr>
+                          <th className="px-4 py-3 border-b border-neutral-200">Nº</th>
+                          <th className="px-4 py-3 border-b border-neutral-200">Assinatura</th>
+                          <th className="px-4 py-3 border-b border-neutral-200">Empresa</th>
+                          <th className="px-4 py-3 border-b border-neutral-200">Objeto</th>
+                          <th className="px-4 py-3 border-b border-neutral-200">Fundamento</th>
+                          <th className="px-4 py-3 border-b border-neutral-200">Vigência</th>
+                          <th className="px-4 py-3 border-b border-neutral-200">Valor</th>
+                          <th className="px-4 py-3 border-b border-neutral-200">Processo</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-neutral-100">
+                        <AnimatePresence>
+                          {contracts.map((c, idx) => (
+                            <motion.tr
+                              key={`${c.numero}-${idx}`}
+                              initial={{ opacity: 0 }}
+                              animate={{ opacity: 1 }}
+                              exit={{ opacity: 0 }}
+                              className={`hover:bg-neutral-50 transition-colors ${c.anulado ? 'bg-red-50/30' : ''}`}
+                            >
+                              <td className="px-2 py-2">
+                                <input
+                                  type="text"
+                                  value={c.numero}
+                                  onChange={(e) => updateContract(idx, 'numero', e.target.value)}
+                                  className="w-full px-2 py-1 bg-transparent border border-transparent hover:border-neutral-200 focus:border-blue-500 focus:bg-white outline-none rounded transition-all font-medium text-blue-600"
+                                />
+                              </td>
+                              <td className="px-2 py-2">
+                                <input
+                                  type="text"
+                                  value={c.dataAssinatura}
+                                  onChange={(e) => updateContract(idx, 'dataAssinatura', e.target.value)}
+                                  className="w-full px-2 py-1 bg-transparent border border-transparent hover:border-neutral-200 focus:border-blue-500 focus:bg-white outline-none rounded transition-all text-neutral-600"
+                                />
+                              </td>
+                              <td className="px-2 py-2">
+                                <input
+                                  type="text"
+                                  value={c.empresa}
+                                  onChange={(e) => updateContract(idx, 'empresa', e.target.value)}
+                                  className="w-full px-2 py-1 bg-transparent border border-transparent hover:border-neutral-200 focus:border-blue-500 focus:bg-white outline-none rounded transition-all text-neutral-600"
+                                />
+                              </td>
+                              <td className="px-2 py-2">
+                                <input
+                                  type="text"
+                                  value={c.objeto}
+                                  onChange={(e) => updateContract(idx, 'objeto', e.target.value)}
+                                  className="w-full px-2 py-1 bg-transparent border border-transparent hover:border-neutral-200 focus:border-blue-500 focus:bg-white outline-none rounded transition-all text-neutral-600"
+                                />
+                              </td>
+                              <td className="px-2 py-2">
+                                <input
+                                  type="text"
+                                  value={c.fundamento}
+                                  onChange={(e) => updateContract(idx, 'fundamento', e.target.value)}
+                                  className="w-full px-2 py-1 bg-transparent border border-transparent hover:border-neutral-200 focus:border-blue-500 focus:bg-white outline-none rounded transition-all text-neutral-600"
+                                />
+                              </td>
+                              <td className="px-2 py-2">
+                                <input
+                                  type="text"
+                                  value={c.vigencia}
+                                  onChange={(e) => updateContract(idx, 'vigencia', e.target.value)}
+                                  className="w-full px-2 py-1 bg-transparent border border-transparent hover:border-neutral-200 focus:border-blue-500 focus:bg-white outline-none rounded transition-all text-neutral-600"
+                                />
+                              </td>
+                              <td className="px-2 py-2">
+                                <input
+                                  type="text"
+                                  value={c.valor}
+                                  onChange={(e) => updateContract(idx, 'valor', e.target.value)}
+                                  className="w-full px-2 py-1 bg-transparent border border-transparent hover:border-neutral-200 focus:border-blue-500 focus:bg-white outline-none rounded transition-all text-neutral-600"
+                                />
+                              </td>
+                              <td className="px-2 py-2">
+                                <input
+                                  type="text"
+                                  value={c.processo}
+                                  onChange={(e) => updateContract(idx, 'processo', e.target.value)}
+                                  className="w-full px-2 py-1 bg-transparent border border-transparent hover:border-neutral-200 focus:border-blue-500 focus:bg-white outline-none rounded transition-all text-neutral-600"
+                                />
+                              </td>
+                            </motion.tr>
+                          ))}
+                        </AnimatePresence>
+                      </tbody>
+                    </table>
+                  </div>
                 ) : (
                   <div className="h-full flex flex-col items-center justify-center text-neutral-400 p-12 text-center">
                     <div className="w-16 h-16 bg-neutral-50 rounded-full flex items-center justify-center mb-4">
